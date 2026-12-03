@@ -295,7 +295,16 @@ export function byteRange(geo: ChapterGeometry, startMs: number, endMs: number) 
 export type ChunkSlot =
   | { kind: 'title'; startMs: number; endMs: number; index: number; cutStartMs: number; cutEndMs: number }
   | { kind: 'body'; startMs: number; endMs: number; sentenceIndex: number; cutStartMs: number; cutEndMs: number }
-  | { kind: 'note'; startMs: number; endMs: number; noteId: string; cutStartMs: number; cutEndMs: number }
+  | {
+      kind: 'note'
+      startMs: number
+      endMs: number
+      noteId: string
+      cutStartMs: number
+      cutEndMs: number
+      /** true = 被正文句 noteRef 提前插播（不是章末那段顺序播放） */
+      inlined?: boolean
+    }
 
 /** 一个待播的「体」：标题 / 一句正文 / 一条注释 */
 type Item =
@@ -418,6 +427,66 @@ export function buildChunkSlots(chapter: AudioChapter, withTitle: boolean): Chun
       slots.push({ kind: 'note', startMs: it.startMs, endMs: it.endMs, noteId: it.noteId, cutStartMs: cutStart, cutEndMs: cutEnd })
     }
   }
-  return slots
+  return interleaveNotes(slots, chapter)
+}
+
+/**
+ * 把注释插到「引用它的正文句」后面，形成真正的播放顺序。
+ *
+ * 音频包里注释是**整块排在正文之后**的（男声），而正文句的 `noteRef` 记着
+ * 它引用了哪几条注释。朗读时应当「念到〔1〕就先停下来把第 1 条注释念完，
+ * 再回到正文继续念」—— 也就是把注释段从章末搬到引用句后面。
+ *
+ * 为什么现在能安全地这么搬：播放是**逐段换 blob src**，不是 seek，
+ * 所以「播完正文 → 播注释 → 回下一句正文」只是换一次数据来源，
+ * 不存在历史上 seek 回退导致的重播问题。
+ *
+ * 规则：
+ *  - 按 `noteRef` 数组顺序插，一句引用多条就连着播；
+ *  - 同一条注释全书只插一次（后续句子再引用不再重复念）；
+ *  - 没被任何正文句引用的注释，保留在它原本的位置（章末）照常念；
+ *  - 段自身的 `cutStartMs/cutEndMs` 不变 —— 物理区间早就按文件里的真实相邻
+ *    关系算好了，搬动只影响播放顺序，不影响从哪切字节。
+ */
+function interleaveNotes(slots: ChunkSlot[], chapter: AudioChapter): ChunkSlot[] {
+  // 注释 id → 段下标
+  const noteIdx = new Map<string, number>()
+  slots.forEach((s, i) => {
+    if (s.kind === 'note') noteIdx.set(s.noteId, i)
+  })
+  if (noteIdx.size === 0) return slots
+
+  // 句 index → 它引用的注释 id 列表
+  const refsBySentence = new Map<number, string[]>()
+  for (const s of chapter.sentences) {
+    const refs = s.noteRef
+    if (refs && refs.length > 0) refsBySentence.set(s.index, refs)
+  }
+  if (refsBySentence.size === 0) return slots
+
+  const playedNotes = new Set<string>()
+  const out: ChunkSlot[] = []
+  for (const slot of slots) {
+    if (slot.kind === 'note') {
+      // 已经在引用句后面播过 → 章末这里跳过；没被引用的照常念
+      if (playedNotes.has(slot.noteId)) continue
+      out.push(slot)
+      continue
+    }
+    out.push(slot)
+    if (slot.kind !== 'body') continue
+    const refs = refsBySentence.get(slot.sentenceIndex)
+    if (!refs) continue
+    for (const id of refs) {
+      if (playedNotes.has(id)) continue
+      const idx = noteIdx.get(id)
+      if (idx == null) continue
+      const note = slots[idx]
+      if (!note || note.kind !== 'note') continue
+      out.push({ ...note, inlined: true })
+      playedNotes.add(id)
+    }
+  }
+  return out
 }
 

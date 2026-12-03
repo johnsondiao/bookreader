@@ -363,10 +363,13 @@ export function ReaderPage() {
             scrollToUnit(u)
             saveProgressRef.current(chapter.id, u, 'audio', '朗读进度', false)
           },
-          onNote: (id) => {
+          onNote: (id, inline) => {
             if (!mountedRef.current) return
             setSpeakingTitle(false)
             setActiveNoteId(id)
+            // 正文念到〔1〕时临时插播的注释：只点亮角标，别把阅读位置跳到章末注释块，
+            // 否则整页滚走、回来还得重找原句。手动点角标跳播才滚。
+            if (inline) return
             const u = noteUnitMap.get(id)
             if (u != null) {
               setPosIndex(u)

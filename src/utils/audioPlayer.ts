@@ -32,8 +32,10 @@ export type PlayerStatus = 'idle' | 'playing' | 'paused' | 'ended'
 export interface PlayerCallbacks {
   /** 当前正文句 index 变化（开始播某句时触发） */
   onSentence?: (index: number) => void
-  /** 开始播某条注释（跳播 / 播到注释区时触发） */
-  onNote?: (noteId: string) => void
+  /** 开始播某条注释（跳播 / 正文引用插入播 / 播到章末注释区时触发）
+   *  inline = true 表示这条注释是「正文念到引用处临时插播」的，
+   *  界面不要因此把阅读位置滚到章末注释区。 */
+  onNote?: (noteId: string, inline?: boolean) => void
   /** 开始播本章标题（章首朗读「这是哪一章」时触发一次，index 恒为 -1） */
   onTitle?: (index: number) => void
   onStatus?: (status: PlayerStatus, msg?: string) => void
@@ -222,7 +224,7 @@ export function createAudioPlayer(): AudioPlayerController {
   const emitChunk = (slot: ChunkSlot) => {
     if (slot.kind === 'body') cb.onSentence?.(slot.sentenceIndex)
     else if (slot.kind === 'title') cb.onTitle?.(slot.index)
-    else cb.onNote?.(slot.noteId)
+    else cb.onNote?.(slot.noteId, slot.inlined === true)
   }
 
   const startWatchdog = () => {

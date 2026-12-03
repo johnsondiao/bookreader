@@ -519,6 +519,99 @@ describe('buildChunkSlots 按句切段（本段开头 → 下一段开头）', (
   })
 })
 
+describe('注释插播（正文念到〔1〕先念男声注释，再回正文）', () => {
+  // 音频包里注释是整块排在正文之后的，靠 sentence.noteRef 关联。
+  // 播放顺序应当把注释搬到引用它的那句后面，而不是念完正文再统一念注释。
+  const chapter: any = {
+    id: 'ch-0',
+    title: '章',
+    titleStartMs: 0,
+    titleEndMs: 1600,
+    durationMs: 12000,
+    sentenceCount: 3,
+    sentences: [
+      { index: 0, text: '甲。', kind: 'text', startMs: 3150, endMs: 5000, noteRef: ['n0'] },
+      { index: 1, text: '乙。', kind: 'text', startMs: 5000, endMs: 8000 },
+      { index: 2, text: '丙〔1〕。', kind: 'text', startMs: 8000, endMs: 12000, noteRef: ['n1', 'n2'] },
+    ],
+    notes: [
+      { id: 'n0', index: 0, kind: 'note', text: '注0', startMs: 12200, endMs: 14000 },
+      { id: 'n1', index: 1, kind: 'note', text: '注1', startMs: 14100, endMs: 16000 },
+      { id: 'n2', index: 2, kind: 'note', text: '注2', startMs: 16100, endMs: 18000 },
+    ],
+    notesDurationMs: 18000,
+  }
+
+  it('注释紧跟引用它的正文句，且章末不再重复', () => {
+    const slots = buildChunkSlots(chapter, true)
+    expect(slots.map((s) => (s.kind === 'note' ? `note:${s.noteId}` : s.kind === 'body' ? `body:${s.sentenceIndex}` : s.kind)))
+      .toEqual(['title', 'body:0', 'note:n0', 'body:1', 'body:2', 'note:n1', 'note:n2'])
+  })
+
+  it('插播的注释带 inlined 标记（界面据此不滚动到章末注释块）', () => {
+    const slots = buildChunkSlots(chapter, true)
+    const notes = slots.filter((s) => s.kind === 'note')
+    expect(notes.every((n) => n.kind === 'note' && n.inlined === true)).toBe(true)
+  })
+
+  it('同一注释被多句引用只插播一次', () => {
+    const dup = {
+      ...chapter,
+      sentences: [
+        { index: 0, text: '甲〔1〕。', kind: 'text', startMs: 3150, endMs: 5000, noteRef: ['n0'] },
+        { index: 1, text: '乙〔1〕。', kind: 'text', startMs: 5000, endMs: 8000, noteRef: ['n0'] },
+      ],
+      notes: [{ id: 'n0', index: 0, kind: 'note', text: '注0', startMs: 8200, endMs: 10000 }],
+      notesDurationMs: 10000,
+      durationMs: 8000,
+    }
+    const slots = buildChunkSlots(dup as any, false)
+    const count = slots.filter((s) => s.kind === 'note' && s.noteId === 'n0').length
+    expect(count).toBe(1)
+    // 插在第一句后面
+    expect(slots.map((s) => s.kind)).toEqual(['body', 'note', 'body'])
+  })
+
+  it('没被任何正文句引用的注释仍在章末照常念', () => {
+    const orphan = {
+      ...chapter,
+      sentences: [
+        { index: 0, text: '甲。', kind: 'text', startMs: 3150, endMs: 5000, noteRef: ['n0'] },
+        { index: 1, text: '乙。', kind: 'text', startMs: 5000, endMs: 8000 },
+      ],
+      notes: [
+        { id: 'n0', index: 0, kind: 'note', text: '注0', startMs: 8200, endMs: 10000 },
+        { id: 'n9', index: 1, kind: 'note', text: '孤儿注', startMs: 10100, endMs: 12000 },
+      ],
+      notesDurationMs: 12000,
+      durationMs: 8000,
+    }
+    const slots = buildChunkSlots(orphan as any, false)
+    expect(slots.map((s) => (s.kind === 'note' ? `note:${s.noteId}` : `body:${s.sentenceIndex}`)))
+      .toEqual(['body:0', 'note:n0', 'body:1', 'note:n9'])
+    const n9 = slots.find((s) => s.kind === 'note' && s.noteId === 'n9') as any
+    expect(n9.inlined).toBeUndefined()
+  })
+
+  it('搬动只改播放顺序，切字节区间保持原样', () => {
+    const plain = {
+      ...chapter,
+      sentences: chapter.sentences.map((s: any) => ({ ...s, noteRef: undefined })),
+    }
+    const withRefs = buildChunkSlots(chapter, true)
+    const withoutRefs = buildChunkSlots(plain as any, true)
+    const byNote = new Map(withoutRefs.filter((s) => s.kind === 'note').map((s) => [s.kind === 'note' ? s.noteId : '', s]))
+    for (const s of withRefs) {
+      if (s.kind !== 'note') continue
+      const old = byNote.get(s.noteId) as any
+      expect(s.cutStartMs).toBe(old.cutStartMs)
+      expect(s.cutEndMs).toBe(old.cutEndMs)
+      expect(s.startMs).toBe(old.startMs)
+      expect(s.endMs).toBe(old.endMs)
+    }
+  })
+})
+
 describe('段首借位预热（消除每句开头那声「呲」）', () => {
   // mp3 的比特蓄水池：每帧要回前面几十字节取主数据（实测 main_data_begin 回溯
   // 26~96 字节）。切片单独解码时前面没有那些字节，头 1~2 帧解不出来 —— 听感是
