@@ -1,0 +1,5 @@
+commit=a4317c46436ea299f179bb5dbdb2b4eee4fd9c2a
+run=137
+version=1.6.9
+built_at=2026-12-03 01:35 UTC
+message=feat(player): 正文念到注释标记时先插播男声注释，再回正文（v1.6.9）
